@@ -32,6 +32,13 @@
 
 use soroban_sdk::{contract, contracterror, contractimpl, contracttype, Address, Env};
 
+pub mod events;
+pub use events::{
+    AddressLimitClearedEvent, AddressLimitSetEvent, AdminTransferAcceptedEvent,
+    AdminTransferCancelledEvent, AdminTransferProposedEvent, ContractLimitClearedEvent,
+    ContractLimitSetEvent, ContractUsageResetEvent, GlobalLimitUpdatedEvent, UsageResetEvent,
+};
+
 /// Typed errors reported at the rate limiter boundary.
 ///
 /// Exhaustion is always reported through this type: a successful call returns
@@ -164,6 +171,23 @@ impl RateLimiter {
     /// @param refill_rate Global tokens added per second.
     pub fn set_global_limit(env: Env, enabled: bool, burst: u32, refill_rate: u32) {
         Self::require_admin_auth(&env);
+        let previous_enabled: bool = env
+            .storage()
+            .persistent()
+            .get(&StorageKey::GlobalLimitEnabled)
+            .unwrap_or(false);
+        let previous_config = LimitConfig {
+            burst: env
+                .storage()
+                .persistent()
+                .get(&StorageKey::GlobalBurst)
+                .unwrap_or(0),
+            refill_rate: env
+                .storage()
+                .persistent()
+                .get(&StorageKey::GlobalRefillRate)
+                .unwrap_or(0),
+        };
         env.storage()
             .persistent()
             .set(&StorageKey::GlobalLimitEnabled, &enabled);
@@ -173,6 +197,14 @@ impl RateLimiter {
         env.storage()
             .persistent()
             .set(&StorageKey::GlobalRefillRate, &refill_rate);
+
+        GlobalLimitUpdatedEvent {
+            previous_enabled,
+            previous_config,
+            enabled,
+            new_config: LimitConfig { burst, refill_rate },
+        }
+        .publish(&env);
     }
 
     /// Sets a per-address limit override.
@@ -185,10 +217,17 @@ impl RateLimiter {
     /// @param refill_rate Tokens added per second for this address.
     pub fn set_limit_for(env: Env, addr: Address, burst: u32, refill_rate: u32) {
         Self::require_admin_auth(&env);
-        env.storage().persistent().set(
-            &StorageKey::Limit(addr),
-            &LimitConfig { burst, refill_rate },
-        );
+        let key = StorageKey::Limit(addr.clone());
+        let previous_config: Option<LimitConfig> = env.storage().persistent().get(&key);
+        let new_config = LimitConfig { burst, refill_rate };
+        env.storage().persistent().set(&key, &new_config);
+
+        AddressLimitSetEvent {
+            addr,
+            previous_config,
+            new_config,
+        }
+        .publish(&env);
     }
 
     /// Removes a per-address limit override.
@@ -196,7 +235,15 @@ impl RateLimiter {
     /// @dev Only callable by admin.
     pub fn clear_limit_for(env: Env, addr: Address) {
         Self::require_admin_auth(&env);
-        env.storage().persistent().remove(&StorageKey::Limit(addr));
+        let key = StorageKey::Limit(addr.clone());
+        let previous_config: Option<LimitConfig> = env.storage().persistent().get(&key);
+        env.storage().persistent().remove(&key);
+
+        AddressLimitClearedEvent {
+            addr,
+            previous_config,
+        }
+        .publish(&env);
     }
 
     /// Sets a per-contract throughput budget.
@@ -211,10 +258,17 @@ impl RateLimiter {
     /// @param refill_rate Tokens added per second to the contract bucket.
     pub fn set_limit_for_contract(env: Env, contract: Address, burst: u32, refill_rate: u32) {
         Self::require_admin_auth(&env);
-        env.storage().persistent().set(
-            &StorageKey::ContractLimit(contract),
-            &LimitConfig { burst, refill_rate },
-        );
+        let key = StorageKey::ContractLimit(contract.clone());
+        let previous_config: Option<LimitConfig> = env.storage().persistent().get(&key);
+        let new_config = LimitConfig { burst, refill_rate };
+        env.storage().persistent().set(&key, &new_config);
+
+        ContractLimitSetEvent {
+            contract,
+            previous_config,
+            new_config,
+        }
+        .publish(&env);
     }
 
     /// Removes a per-contract throughput budget.
@@ -224,9 +278,15 @@ impl RateLimiter {
     /// @dev Only callable by admin. Safe no-op when no budget was configured.
     pub fn clear_limit_for_contract(env: Env, contract: Address) {
         Self::require_admin_auth(&env);
-        env.storage()
-            .persistent()
-            .remove(&StorageKey::ContractLimit(contract));
+        let key = StorageKey::ContractLimit(contract.clone());
+        let previous_config: Option<LimitConfig> = env.storage().persistent().get(&key);
+        env.storage().persistent().remove(&key);
+
+        ContractLimitClearedEvent {
+            contract,
+            previous_config,
+        }
+        .publish(&env);
     }
 
     /// Checks and consumes one whole token from the subject's rate limit.
@@ -285,7 +345,15 @@ impl RateLimiter {
     /// @dev Only callable by admin.
     pub fn reset_usage(env: Env, addr: Address) {
         Self::require_admin_auth(&env);
-        env.storage().persistent().remove(&StorageKey::Usage(addr));
+        let key = StorageKey::Usage(addr.clone());
+        let previous_usage: Option<Usage> = env.storage().persistent().get(&key);
+        env.storage().persistent().remove(&key);
+
+        UsageResetEvent {
+            addr,
+            previous_usage,
+        }
+        .publish(&env);
     }
 
     /// Explicitly resets usage for a contract-scoped bucket.
@@ -293,9 +361,15 @@ impl RateLimiter {
     /// @dev Only callable by admin.
     pub fn reset_contract_usage(env: Env, contract: Address) {
         Self::require_admin_auth(&env);
-        env.storage()
-            .persistent()
-            .remove(&StorageKey::ContractUsage(contract));
+        let key = StorageKey::ContractUsage(contract.clone());
+        let previous_usage: Option<Usage> = env.storage().persistent().get(&key);
+        env.storage().persistent().remove(&key);
+
+        ContractUsageResetEvent {
+            contract,
+            previous_usage,
+        }
+        .publish(&env);
     }
 
     /// Proposes transferring admin rights to a new address.
@@ -303,10 +377,19 @@ impl RateLimiter {
     /// @dev Only callable by current admin. The new admin has no privileges
     ///      until they accept the transfer.
     pub fn transfer_admin(env: Env, new_admin: Address) {
-        Self::require_admin_auth(&env);
+        let current_admin = Self::require_admin_auth(&env);
+        let previous_pending_admin: Option<Address> =
+            env.storage().persistent().get(&StorageKey::PendingAdmin);
         env.storage()
             .persistent()
             .set(&StorageKey::PendingAdmin, &new_admin);
+
+        AdminTransferProposedEvent {
+            current_admin,
+            previous_pending_admin,
+            new_pending_admin: new_admin,
+        }
+        .publish(&env);
     }
 
     /// Accepts a pending admin transfer.
@@ -325,8 +408,20 @@ impl RateLimiter {
             .expect("no pending admin");
         assert!(caller == pending, "caller is not pending admin");
 
+        let previous_admin: Address = env
+            .storage()
+            .persistent()
+            .get(&StorageKey::Admin)
+            .expect("admin not set");
+
         env.storage().persistent().set(&StorageKey::Admin, &caller);
         env.storage().persistent().remove(&StorageKey::PendingAdmin);
+
+        AdminTransferAcceptedEvent {
+            previous_admin,
+            new_admin: caller,
+        }
+        .publish(&env);
     }
 
     /// Cancels a pending admin transfer.
@@ -336,8 +431,16 @@ impl RateLimiter {
     /// @param env  Contract environment.
     /// Access control: admin-only — requires the current admin's authorisation.
     pub fn cancel_admin_transfer(env: Env) {
-        Self::require_admin_auth(&env);
+        let admin = Self::require_admin_auth(&env);
+        let cancelled_pending_admin: Option<Address> =
+            env.storage().persistent().get(&StorageKey::PendingAdmin);
         env.storage().persistent().remove(&StorageKey::PendingAdmin);
+
+        AdminTransferCancelledEvent {
+            admin,
+            cancelled_pending_admin,
+        }
+        .publish(&env);
     }
 
     /// Gets current config for an address.
@@ -573,12 +676,13 @@ impl RateLimiter {
         assert!(Self::is_initialized(env), "not initialized");
     }
 
-    fn require_admin_auth(env: &Env) {
+    fn require_admin_auth(env: &Env) -> Address {
         let admin: Address = env
             .storage()
             .persistent()
             .get(&StorageKey::Admin)
             .expect("admin not set");
         admin.require_auth();
+        admin
     }
 }
