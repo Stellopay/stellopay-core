@@ -79,6 +79,44 @@ See the [Developer Tools](/docs/dev-tools/README.md) and [Integration Guide](/do
 - See [Examples](./examples/README.md) for practical implementations
 - Join our [Discord](https://discord.gg/stellopay) for community support
 
+## Contract Features
+
+- [Audit Logger Integration](./audit-logger-integration.md) - Append-only lifecycle audit entries for agreement transitions
+- [Automated Compliance](./automated-compliance.md) - Configurable compliance rules, automatic checks, and alerts
+- [Batch Agreement Creation](./batch-creation.md) - Create multiple payroll or escrow agreements in one transaction
+- [Batch Payments](./batch-payments.md) - Process multiple payroll or milestone claims in one transaction
+- [Conditional Payment Triggers](./conditional-triggers.md) - Trigger categories, boundary conditions, and failure modes
+- [Employee Lifecycle Management](./employee-lifecycle-implementation.md) - Onboarding, offboarding, and status management
+- [Encrypted Backup & Recovery](./encrypted-backup-recovery.md) - AES-256-GCM backup and recovery for agreement state
+- [Grace Period & Extensions](./grace-period.md) - Cancellation grace periods and employer extension policies
+- [Multi-Currency Support](./multi-currency.md) - Multi-currency payouts on top of single-token agreements
+- [Payment Scheduling](./payment-scheduling.md) - Automated payment scheduling contract
+- [Rate Limiting](./rate-limiting.md) - Per-address quotas over configurable time windows
+- [Agreement State Machines](./state-machines.md) - Agreement lifecycle, disputes, and grace-period cancellation
+
+## Compliance & Reporting
+
+- [Compliance Reporting Schema](./compliance-reporting-schema.md) - Versioned `ComplianceReport` struct and aggregated views
+- [Reporting & Compliance Summary](./reporting_compliance_summary.md) - Automated compliance monitoring, regulatory reporting, and analytics
+
+## Testing
+
+- [Chaos & Fault Injection Testing](./chaos-testing.md) - Chaos tests complementing functional and property-based suites
+- [Invariant Assertions](./invariant-assertions.md) - Runtime invariant assertions for accounting integrity
+- [Core State Invariants](./invariants.md) - Core state invariants enforced by the contract
+- [Load Testing](./load-testing.md) - Load tests for on-chain contract behavior under high transaction volumes
+- [Snapshot Testing](./snapshot-testing.md) - Snapshot (golden) testing approach and how to update snapshots
+
+## Performance & Optimization
+
+- [Gas Optimization Summary](./gas-optimization-summary.md) - Gas optimization enhancements for storage and loops
+- [Storage Optimization Summary](./storage-optimization-summary.md) - Storage optimization for gas efficiency and scalability
+
+## Operations
+
+- [Emergency Pause Quick Reference](./emergency-pause-quick-reference.md) - Quick reference for emergency pause contract functions
+- [Event Indexing](./event-indexing.md) - Indexing contract events for dashboards, history, and analytics
+
 ## Contributing
 
 We welcome contributions. See [CONTRIBUTING.md](../CONTRIBUTING.md) for the build and test workflow, and [SECURITY.md](../SECURITY.md) for vulnerability reporting.
