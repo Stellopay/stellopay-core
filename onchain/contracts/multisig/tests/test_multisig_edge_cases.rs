@@ -16,6 +16,19 @@ fn create_env() -> Env {
     env
 }
 
+fn assert_contract_error<T>(
+    result: Result<
+        Result<T, soroban_sdk::ConversionError>,
+        Result<soroban_sdk::Error, soroban_sdk::InvokeError>,
+    >,
+    expected: MultisigError,
+) {
+    assert!(matches!(
+        result,
+        Err(Ok(error)) if error == soroban_sdk::Error::from(expected)
+    ));
+}
+
 fn register_contract(env: &Env) -> (Address, MultisigContractClient<'static>) {
     #[allow(deprecated)]
     let id = env.register(MultisigContract, ());
@@ -115,6 +128,54 @@ fn apply_signer_update(
     client.execute_update_signers();
 }
 
+#[test]
+fn contract_failures_return_typed_errors() {
+    let env = create_env();
+    let (_id, client) = register_contract(&env);
+
+    assert_contract_error(
+        client.try_execute_update_signers(),
+        MultisigError::NotInitialized,
+    );
+    assert_contract_error(client.try_get_signers(), MultisigError::SignersNotSet);
+    assert_contract_error(client.try_get_threshold(), MultisigError::ThresholdNotSet);
+
+    let owner = Address::generate(&env);
+    let signer = Address::generate(&env);
+    let signers = Vec::from_array(&env, [signer.clone()]);
+    client.initialize(&owner, &signers, &1u32, &None);
+    assert_contract_error(
+        client.try_initialize(&owner, &signers, &1u32, &None),
+        MultisigError::AlreadyInitialized,
+    );
+
+    let empty_signers = Vec::new(&env);
+    assert_contract_error(
+        client.try_propose_update_signers(&empty_signers, &1u32),
+        MultisigError::InvalidSignerSet,
+    );
+
+    let duplicate_signers = Vec::from_array(&env, [signer.clone(), signer]);
+    assert_contract_error(
+        client.try_propose_update_signers(&duplicate_signers, &1u32),
+        MultisigError::InvalidSignerSet,
+    );
+
+    let guardians = Vec::from_array(&env, [Address::generate(&env)]);
+    assert_contract_error(
+        client.try_set_emergency_guardians(&owner, &guardians, &Some(2u32)),
+        MultisigError::InvalidGuardianSet,
+    );
+    assert_contract_error(
+        client.try_set_signer_change_delay(&0u64),
+        MultisigError::InvalidDelay,
+    );
+    assert_contract_error(
+        client.try_approve_operation(&signers.get(0).unwrap(), &99u128),
+        MultisigError::OperationNotFound,
+    );
+}
+
 // ==================== 1-of-N Edge Cases ====================
 
 #[test]
@@ -210,7 +271,7 @@ fn non_signer_cannot_propose() {
         &non_signer,
         &OperationKind::DisputeResolution(Address::generate(&env), 1u128, 10, 0),
     );
-    assert!(res.is_err());
+    assert_contract_error(res, MultisigError::UnauthorizedSigner);
 }
 
 #[test]
@@ -225,13 +286,12 @@ fn non_signer_cannot_approve() {
 
     let non_signer = Address::generate(&env);
     let res = client.try_approve_operation(&non_signer, &op_id);
-    assert!(res.is_err());
+    assert_contract_error(res, MultisigError::UnauthorizedSigner);
 }
 
 // ==================== Already-Executed Rejection ====================
 
 #[test]
-#[should_panic(expected = "Operation not pending")]
 fn cannot_approve_already_executed_operation() {
     let env = create_env();
     let (multisig_id, client, _owner, signers, _guardian) = setup_2of3(&env);
@@ -258,7 +318,13 @@ fn cannot_approve_already_executed_operation() {
     // `duplicate_approval_is_ignored`), this is rejected with a hard panic —
     // the contract only special-cases re-approval while `Pending`, not
     // approval attempts after execution.
-    client.approve_operation(&signers.get(2).unwrap(), &op_id);
+    let result = client.try_approve_operation(&signers.get(2).unwrap(), &op_id);
+    assert_eq!(
+        result,
+        Err(Ok(soroban_sdk::Error::from(
+            MultisigError::OperationNotPending
+        )))
+    );
 }
 
 #[test]
@@ -298,7 +364,7 @@ fn non_guardian_cannot_emergency_execute() {
 
     let fake_guardian = Address::generate(&env);
     let res = client.try_emergency_execute(&fake_guardian, &op_id);
-    assert!(res.is_err());
+    assert_contract_error(res, MultisigError::UnauthorizedGuardian);
 }
 
 #[test]
@@ -322,7 +388,7 @@ fn guardian_cannot_execute_already_executed() {
 
     // Guardian tries emergency execute on already executed op
     let res = client.try_emergency_execute(&guardian, &op_id);
-    assert!(res.is_err());
+    assert_contract_error(res, MultisigError::OperationNotPending);
 }
 
 #[test]
@@ -340,7 +406,7 @@ fn guardian_cannot_execute_cancelled_operation() {
 
     // Guardian tries emergency execute
     let res = client.try_emergency_execute(&guardian, &op_id);
-    assert!(res.is_err());
+    assert_contract_error(res, MultisigError::OperationNotPending);
 }
 
 // ==================== Security: Threshold Changes Mid-Flight ====================
@@ -393,7 +459,7 @@ fn guardian_cannot_bypass_threshold_for_override_change() {
     );
     let result = client.try_emergency_execute(&guardian, &change);
 
-    assert!(result.is_err());
+    assert_contract_error(result, MultisigError::EmergencyOperationNotEligible);
     assert_eq!(
         client.get_operation(&change).unwrap().status,
         OperationStatus::Pending
@@ -513,7 +579,6 @@ fn multiple_operations_independent() {
 // ==================== Replay Protection: Cancelled Operations Are Terminal ====================
 
 #[test]
-#[should_panic(expected = "Operation not pending")]
 fn cannot_approve_cancelled_operation() {
     let env = create_env();
     let (_id, client, _owner, signers, _guardian) = setup_2of3(&env);
@@ -528,9 +593,14 @@ fn cannot_approve_cancelled_operation() {
     let op = client.get_operation(&op_id).unwrap();
     assert_eq!(op.status, OperationStatus::Cancelled);
 
-    // Attempt to approve the cancelled operation — must panic.
     // A cancelled operation is terminal; it cannot be resurrected.
-    client.approve_operation(&signers.get(1).unwrap(), &op_id);
+    let result = client.try_approve_operation(&signers.get(1).unwrap(), &op_id);
+    assert_eq!(
+        result,
+        Err(Ok(soroban_sdk::Error::from(
+            MultisigError::OperationNotPending
+        )))
+    );
 }
 
 #[test]
@@ -609,10 +679,7 @@ fn signer_not_proposer_cannot_cancel() {
     assert_ne!(other_signer, owner);
 
     let res = client.try_cancel_operation(&other_signer, &op_id);
-    assert!(
-        res.is_err(),
-        "A signer who is not the proposer and not the owner must be rejected from cancelling"
-    );
+    assert_contract_error(res, MultisigError::UnauthorizedOperationCancellation);
 
     // Operation remains pending
     let op = client.get_operation(&op_id).unwrap();
@@ -899,10 +966,7 @@ fn execute_operation_rejects_contract_upgrade_hash_mismatch() {
     // The hash check fires before any approval is recorded → must be rejected.
     let result_wrong =
         client.try_execute_operation(&signers.get(2).unwrap(), &op_id, &Some(wrong_hash));
-    assert!(
-        result_wrong.is_err(),
-        "execute_operation must reject a mismatched ContractUpgrade hash"
-    );
+    assert_contract_error(result_wrong, MultisigError::ContractUpgradeHashMismatch);
 
     // Operation must remain Pending — no state change on hash-mismatch rejection.
     assert_eq!(
@@ -920,10 +984,7 @@ fn execute_operation_rejects_contract_upgrade_hash_mismatch() {
 
     // S3 also tries with None → also rejected (absent hash = mismatch).
     let result_none = client.try_execute_operation(&signers.get(2).unwrap(), &op_id, &None);
-    assert!(
-        result_none.is_err(),
-        "execute_operation must reject None as hash for a ContractUpgrade operation"
-    );
+    assert_contract_error(result_none, MultisigError::ContractUpgradeHashMismatch);
 
     // Operation still Pending and approval count unchanged after None-hash rejection.
     assert_eq!(
@@ -1293,10 +1354,7 @@ fn emergency_execute_rejects_large_payment() {
 
     // Guardian attempts emergency execute on a LargePayment → must be rejected
     let result = client.try_emergency_execute(&guardian, &op_id);
-    assert!(
-        result.is_err(),
-        "LargePayment must not be emergency-eligible"
-    );
+    assert_contract_error(result, MultisigError::EmergencyOperationNotEligible);
 
     // Operation must remain Pending — no state change on rejection
     let op = client.get_operation(&op_id).unwrap();
@@ -1323,10 +1381,7 @@ fn emergency_execute_rejects_contract_upgrade() {
 
     // Guardian attempts emergency execute on a ContractUpgrade → must be rejected
     let result = client.try_emergency_execute(&guardian, &op_id);
-    assert!(
-        result.is_err(),
-        "ContractUpgrade must not be emergency-eligible"
-    );
+    assert_contract_error(result, MultisigError::EmergencyOperationNotEligible);
 
     // Operation must remain Pending
     let op = client.get_operation(&op_id).unwrap();
@@ -1350,10 +1405,7 @@ fn emergency_execute_rejects_set_threshold_override() {
 
     // Guardian attempts emergency execute on a SetThresholdOverride → must be rejected
     let result = client.try_emergency_execute(&guardian, &op_id);
-    assert!(
-        result.is_err(),
-        "SetThresholdOverride must not be emergency-eligible"
-    );
+    assert_contract_error(result, MultisigError::EmergencyOperationNotEligible);
 
     // Operation must remain Pending and the override must NOT be applied
     let op = client.get_operation(&op_id).unwrap();
@@ -1409,18 +1461,12 @@ fn emergency_eligible_op_still_requires_guardian_quorum() {
     let non_guardian = signers.get(0).unwrap();
     assert_ne!(non_guardian, guardian);
     let result = client.try_emergency_execute(&non_guardian, &op_id);
-    assert!(
-        result.is_err(),
-        "Non-guardian must be rejected even for emergency-eligible operations"
-    );
+    assert_contract_error(result, MultisigError::UnauthorizedGuardian);
 
     // A random address tries emergency execute → must be rejected
     let random = Address::generate(&env);
     let result = client.try_emergency_execute(&random, &op_id);
-    assert!(
-        result.is_err(),
-        "Random address must be rejected even for emergency-eligible operations"
-    );
+    assert_contract_error(result, MultisigError::UnauthorizedGuardian);
 
     // Operation must remain Pending — no state change
     let op = client.get_operation(&op_id).unwrap();
@@ -1451,7 +1497,7 @@ fn emergency_execute_rejects_zero_approvals() {
     );
 
     let result = client.try_emergency_execute(&guardian, &op_id);
-    assert!(result.is_err(), "zero guardian approvals must be rejected");
+    assert_contract_error(result, MultisigError::EmergencyQuorumNotMet);
 
     let op = client.get_operation(&op_id).unwrap();
     assert_eq!(op.status, OperationStatus::Pending);
@@ -1481,7 +1527,7 @@ fn emergency_execute_rejects_one_below_quorum() {
 
     client.approve_emergency(&g1, &op_id);
     let result = client.try_emergency_execute(&g1, &op_id);
-    assert!(result.is_err(), "one approval is below a quorum of two");
+    assert_contract_error(result, MultisigError::EmergencyQuorumNotMet);
 
     let op = client.get_operation(&op_id).unwrap();
     assert_eq!(op.status, OperationStatus::Pending);
@@ -1549,7 +1595,7 @@ fn non_guardian_cannot_approve_emergency() {
 
     let stranger = Address::generate(&env);
     let result = client.try_approve_emergency(&stranger, &op_id);
-    assert!(result.is_err(), "non-guardian must not approve");
+    assert_contract_error(result, MultisigError::UnauthorizedGuardian);
 }
 
 /// Configuring the guardian set requires owner authorization.
@@ -1562,7 +1608,7 @@ fn only_owner_can_set_emergency_guardians() {
     guardians.push_back(guardian.clone());
     let non_owner = Address::generate(&env);
     let result = client.try_set_emergency_guardians(&non_owner, &guardians, &Some(1u32));
-    assert!(result.is_err(), "non-owner must not configure guardians");
+    assert_contract_error(result, MultisigError::UnauthorizedOwner);
 }
 
 /// An explicit guardian threshold above the guardian count is rejected.
@@ -1574,10 +1620,7 @@ fn set_emergency_guardians_rejects_invalid_threshold() {
     let mut guardians = Vec::new(&env);
     guardians.push_back(guardian.clone());
     let result = client.try_set_emergency_guardians(&owner, &guardians, &Some(5u32));
-    assert!(
-        result.is_err(),
-        "threshold above guardian count must be rejected"
-    );
+    assert_contract_error(result, MultisigError::InvalidGuardianSet);
 }
 
 // ==================== Signer Update Timelock (issue #1318) ====================
@@ -1679,7 +1722,7 @@ fn test_early_execution_rejection() {
 
     // Immediate attempt to execute fails
     let res = client.try_execute_update_signers();
-    assert!(res.is_err());
+    assert_contract_error(res, MultisigError::TimelockNotElapsed);
 
     // Advance time to 1 second before activation
     let delay = client.get_signer_change_delay();
@@ -1689,7 +1732,7 @@ fn test_early_execution_rejection() {
 
     // Still fails 1 second before delay expires
     let res = client.try_execute_update_signers();
-    assert!(res.is_err());
+    assert_contract_error(res, MultisigError::TimelockNotElapsed);
 
     // Signers remain unchanged
     assert_eq!(client.get_signers(), signers);
@@ -1808,7 +1851,7 @@ fn test_unauthorized_cancellation_rejected() {
     // Random non-signer non-owner attempts to cancel
     let stranger = Address::generate(&env);
     let res = client.try_cancel_update_signers(&stranger);
-    assert!(res.is_err(), "Unauthorized cancellation must be rejected");
+    assert_contract_error(res, MultisigError::UnauthorizedSignerOrOwner);
 
     // Proposal remains active
     assert!(client.get_signer_change_proposal().is_some());
@@ -1836,7 +1879,10 @@ fn test_custom_delay_and_configuration() {
     env.ledger().with_mut(|li| {
         li.timestamp += 3599;
     });
-    assert!(client.try_execute_update_signers().is_err());
+    assert_contract_error(
+        client.try_execute_update_signers(),
+        MultisigError::TimelockNotElapsed,
+    );
 
     // At 3600s, execution succeeds
     env.ledger().with_mut(|li| {
@@ -1853,7 +1899,7 @@ fn test_execute_without_pending_proposal_fails() {
     let (_id, client, _owner, _signers, _guardian) = setup_2of3(&env);
 
     let res = client.try_execute_update_signers();
-    assert!(res.is_err());
+    assert_contract_error(res, MultisigError::NoPendingProposal);
 }
 
 #[test]
@@ -1862,5 +1908,5 @@ fn test_cancel_without_pending_proposal_fails() {
     let (_id, client, owner, _signers, _guardian) = setup_2of3(&env);
 
     let res = client.try_cancel_update_signers(&owner);
-    assert!(res.is_err());
+    assert_contract_error(res, MultisigError::NoPendingProposal);
 }
