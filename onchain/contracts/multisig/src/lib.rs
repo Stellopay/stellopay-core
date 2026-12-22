@@ -42,6 +42,66 @@ pub enum MultisigError {
 
     /// A signer update threshold is zero or exceeds the number of signers.
     InvalidThreshold = 6,
+
+    /// An entry point requiring initialization was called before initialization.
+    NotInitialized = 7,
+
+    /// The contract was initialized more than once.
+    AlreadyInitialized = 8,
+
+    /// The stored owner is missing.
+    OwnerNotSet = 9,
+
+    /// The stored signer set is missing.
+    SignersNotSet = 10,
+
+    /// The stored default threshold is missing.
+    ThresholdNotSet = 11,
+
+    /// An operation identifier does not refer to a stored operation.
+    OperationNotFound = 12,
+
+    /// The operation identifier counter cannot be incremented.
+    OperationIdOverflow = 13,
+
+    /// The ledger timestamp plus the configured signer-change delay overflowed.
+    TimestampOverflow = 14,
+
+    /// A signer set is empty or contains duplicate addresses.
+    InvalidSignerSet = 15,
+
+    /// A guardian set is empty, contains duplicate addresses, or has an invalid threshold.
+    InvalidGuardianSet = 16,
+
+    /// A threshold override operation does not have the active quorum.
+    ThresholdOverrideRequiresCurrentThreshold = 17,
+
+    /// An operation is no longer pending.
+    OperationNotPending = 18,
+
+    /// The caller is neither a current signer nor the owner.
+    UnauthorizedSignerOrOwner = 19,
+
+    /// The caller is neither the operation creator nor the owner.
+    UnauthorizedOperationCancellation = 20,
+
+    /// A signer-change delay must be greater than zero.
+    InvalidDelay = 21,
+
+    /// The caller is not the contract owner.
+    UnauthorizedOwner = 22,
+
+    /// The caller is not a configured signer.
+    UnauthorizedSigner = 23,
+
+    /// The caller is not a configured emergency guardian.
+    UnauthorizedGuardian = 24,
+
+    /// The operation kind is not eligible for emergency execution.
+    EmergencyOperationNotEligible = 25,
+
+    /// The required emergency guardian quorum has not approved the operation.
+    EmergencyQuorumNotMet = 26,
 }
 
 #[contract]
@@ -215,14 +275,20 @@ fn require_initialized(env: &Env) {
         .persistent()
         .get::<_, bool>(&StorageKey::Initialized)
         .unwrap_or(false);
-    assert!(initialized, "Contract not initialized");
+    if !initialized {
+        panic_with_error!(env, MultisigError::NotInitialized);
+    }
 }
 
 fn read_owner(env: &Env) -> Address {
-    env.storage()
+    match env
+        .storage()
         .persistent()
         .get::<_, Address>(&StorageKey::Owner)
-        .expect("Owner not set")
+    {
+        Some(owner) => owner,
+        None => panic_with_error!(env, MultisigError::OwnerNotSet),
+    }
 }
 
 fn read_signer_change_delay(env: &Env) -> u64 {
@@ -258,33 +324,43 @@ fn remove_signer_change_proposal(env: &Env) {
 
 fn validate_signers_and_threshold(env: &Env, new_signers: &Vec<Address>, new_threshold: u32) {
     let signer_count = new_signers.len();
-    assert!(signer_count > 0, "At least one signer required");
+    if signer_count == 0 {
+        panic_with_error!(env, MultisigError::InvalidSignerSet);
+    }
     if new_threshold == 0 || new_threshold > signer_count {
         panic_with_error!(env, MultisigError::InvalidThreshold);
     }
 
     // Ensure signer list has no duplicates.
-    for i in 0..signer_count {
-        let a = new_signers.get(i).unwrap();
-        for j in (i + 1)..signer_count {
-            let b = new_signers.get(j).unwrap();
-            assert!(a != b, "Duplicate signer");
+    for (i, signer) in new_signers.iter().enumerate() {
+        for other in new_signers.iter().skip(i + 1) {
+            if signer == other {
+                panic_with_error!(env, MultisigError::InvalidSignerSet);
+            }
         }
     }
 }
 
 fn read_signers(env: &Env) -> Vec<Address> {
-    env.storage()
+    match env
+        .storage()
         .persistent()
         .get::<_, Vec<Address>>(&StorageKey::Signers)
-        .expect("Signers not set")
+    {
+        Some(signers) => signers,
+        None => panic_with_error!(env, MultisigError::SignersNotSet),
+    }
 }
 
 fn read_threshold(env: &Env) -> u32 {
-    env.storage()
+    match env
+        .storage()
         .persistent()
         .get::<_, u32>(&StorageKey::Threshold)
-        .expect("Threshold not set")
+    {
+        Some(threshold) => threshold,
+        None => panic_with_error!(env, MultisigError::ThresholdNotSet),
+    }
 }
 
 fn read_threshold_override(env: &Env, operation_type: &OperationType) -> Option<u32> {
@@ -309,10 +385,9 @@ fn operation_type(kind: &OperationKind) -> OperationType {
 fn validate_threshold_override(env: &Env, threshold: &Option<u32>) {
     if let Some(threshold) = threshold {
         let signer_count = read_signers(env).len();
-        assert!(
-            *threshold > 0 && *threshold <= signer_count,
-            "Invalid threshold override"
-        );
+        if *threshold == 0 || *threshold > signer_count {
+            panic_with_error!(env, MultisigError::InvalidThreshold);
+        }
     }
 }
 
@@ -351,13 +426,7 @@ fn validate_operation_kind(env: &Env, kind: &OperationKind) {
 }
 
 fn is_signer(env: &Env, addr: &Address) -> bool {
-    let signers = read_signers(env);
-    for i in 0..signers.len() {
-        if &signers.get(i).unwrap() == addr {
-            return true;
-        }
-    }
-    false
+    read_signers(env).iter().any(|signer| signer == addr)
 }
 
 fn next_operation_id(env: &Env) -> u128 {
@@ -366,7 +435,10 @@ fn next_operation_id(env: &Env) -> u128 {
         .persistent()
         .get::<_, u128>(&StorageKey::OperationCounter)
         .unwrap_or(0);
-    let next = current.checked_add(1).expect("Operation id overflow");
+    let next = match current.checked_add(1) {
+        Some(next) => next,
+        None => panic_with_error!(env, MultisigError::OperationIdOverflow),
+    };
     env.storage()
         .persistent()
         .set(&StorageKey::OperationCounter, &next);
@@ -374,10 +446,14 @@ fn next_operation_id(env: &Env) -> u128 {
 }
 
 fn read_operation(env: &Env, operation_id: u128) -> Operation {
-    env.storage()
+    match env
+        .storage()
         .persistent()
         .get::<_, Operation>(&StorageKey::Operation(operation_id))
-        .expect("Operation not found")
+    {
+        Some(operation) => operation,
+        None => panic_with_error!(env, MultisigError::OperationNotFound),
+    }
 }
 
 fn write_operation(env: &Env, op: &Operation) {
@@ -400,20 +476,15 @@ fn write_approvals(env: &Env, operation_id: u128, approvals: &Vec<Address>) {
 }
 
 fn has_approved(env: &Env, operation_id: u128, signer: &Address) -> bool {
-    let approvals = read_approvals(env, operation_id);
-    for i in 0..approvals.len() {
-        if &approvals.get(i).unwrap() == signer {
-            return true;
-        }
-    }
-    false
+    read_approvals(env, operation_id)
+        .iter()
+        .any(|approved| approved == signer)
 }
 
 fn approval_count(env: &Env, operation_id: u128) -> u32 {
     let approvals = read_approvals(env, operation_id);
     let mut count = 0;
-    for i in 0..approvals.len() {
-        let addr = approvals.get(i).unwrap();
+    for addr in approvals.iter() {
         if is_signer(env, &addr) {
             count += 1;
         }
@@ -448,13 +519,9 @@ fn write_emergency_threshold(env: &Env, threshold: u32) {
 }
 
 fn is_emergency_guardian(env: &Env, addr: &Address) -> bool {
-    let guardians = read_emergency_guardians(env);
-    for i in 0..guardians.len() {
-        if &guardians.get(i).unwrap() == addr {
-            return true;
-        }
-    }
-    false
+    read_emergency_guardians(env)
+        .iter()
+        .any(|guardian| guardian == addr)
 }
 
 fn read_emergency_approvals(env: &Env, operation_id: u128) -> Vec<Address> {
@@ -471,13 +538,9 @@ fn write_emergency_approvals(env: &Env, operation_id: u128, approvals: &Vec<Addr
 }
 
 fn has_emergency_approved(env: &Env, operation_id: u128, guardian: &Address) -> bool {
-    let approvals = read_emergency_approvals(env, operation_id);
-    for i in 0..approvals.len() {
-        if &approvals.get(i).unwrap() == guardian {
-            return true;
-        }
-    }
-    false
+    read_emergency_approvals(env, operation_id)
+        .iter()
+        .any(|approved| approved == guardian)
 }
 
 /// Counts approvals that were cast by addresses still in the guardian set.
@@ -487,8 +550,7 @@ fn has_emergency_approved(env: &Env, operation_id: u128, guardian: &Address) -> 
 fn guardian_approval_count(env: &Env, operation_id: u128) -> u32 {
     let approvals = read_emergency_approvals(env, operation_id);
     let mut count = 0;
-    for i in 0..approvals.len() {
-        let addr = approvals.get(i).unwrap();
+    for addr in approvals.iter() {
         if is_emergency_guardian(env, &addr) {
             count += 1;
         }
@@ -496,18 +558,16 @@ fn guardian_approval_count(env: &Env, operation_id: u128) -> u32 {
     count
 }
 
-fn validate_emergency_guardians(guardians: &Vec<Address>, threshold: u32) {
+fn validate_emergency_guardians(env: &Env, guardians: &Vec<Address>, threshold: u32) {
     let count = guardians.len();
-    assert!(count > 0, "At least one guardian required");
-    assert!(
-        threshold > 0 && threshold <= count,
-        "Guardian threshold must be between 1 and the number of guardians"
-    );
-    for i in 0..count {
-        let a = guardians.get(i).unwrap();
-        for j in (i + 1)..count {
-            let b = guardians.get(j).unwrap();
-            assert!(a != b, "Duplicate guardian");
+    if count == 0 || threshold == 0 || threshold > count {
+        panic_with_error!(env, MultisigError::InvalidGuardianSet);
+    }
+    for (i, guardian) in guardians.iter().enumerate() {
+        for other in guardians.iter().skip(i + 1) {
+            if guardian == other {
+                panic_with_error!(env, MultisigError::InvalidGuardianSet);
+            }
         }
     }
 }
@@ -567,15 +627,19 @@ fn perform_execute(env: &Env, operation_id: u128) {
     // pre-change value, regardless of which execution path reached this code.
     if let OperationKind::SetThresholdOverride(operation_type, _) = &op.kind {
         let threshold = read_effective_threshold(env, operation_type);
-        assert!(
-            approval_count(env, operation_id) >= threshold,
-            "Threshold override requires current threshold"
-        );
+        if approval_count(env, operation_id) < threshold {
+            panic_with_error!(
+                env,
+                MultisigError::ThresholdOverrideRequiresCurrentThreshold
+            );
+        }
     }
 
     match &op.kind {
         OperationKind::LargePayment(token, to, amount) => {
-            assert!(*amount > 0, "Amount must be positive");
+            if *amount <= 0 {
+                panic_with_error!(env, MultisigError::InvalidAmount);
+            }
             let client = token::Client::new(env, token);
             // Transfer from multisig contract balance.
             client.transfer(&env.current_contract_address(), to, amount);
@@ -630,7 +694,9 @@ impl MultisigContract {
             .persistent()
             .get::<_, bool>(&StorageKey::Initialized)
             .unwrap_or(false);
-        assert!(!initialized, "Contract already initialized");
+        if initialized {
+            panic_with_error!(&env, MultisigError::AlreadyInitialized);
+        }
 
         validate_signers_and_threshold(&env, &signers, threshold);
 
@@ -675,7 +741,10 @@ impl MultisigContract {
 
         let delay = read_signer_change_delay(&env);
         let now = env.ledger().timestamp();
-        let activation_timestamp = now.checked_add(delay).expect("Timestamp overflow");
+        let activation_timestamp = match now.checked_add(delay) {
+            Some(timestamp) => timestamp,
+            None => panic_with_error!(&env, MultisigError::TimestampOverflow),
+        };
 
         let proposal = SignerChangeProposal {
             new_signers: new_signers.clone(),
@@ -781,10 +850,9 @@ impl MultisigContract {
         caller.require_auth();
 
         let owner = read_owner(&env);
-        assert!(
-            is_signer(&env, &caller) || caller == owner,
-            "Only existing signers or owner can cancel"
-        );
+        if !is_signer(&env, &caller) && caller != owner {
+            panic_with_error!(&env, MultisigError::UnauthorizedSignerOrOwner);
+        }
 
         if read_signer_change_proposal(&env).is_none() {
             panic_with_error!(&env, MultisigError::NoPendingProposal);
@@ -848,7 +916,9 @@ impl MultisigContract {
         require_initialized(&env);
         let owner = read_owner(&env);
         owner.require_auth();
-        assert!(delay > 0, "Delay must be positive");
+        if delay == 0 {
+            panic_with_error!(&env, MultisigError::InvalidDelay);
+        }
         write_signer_change_delay(&env, delay);
     }
 
@@ -870,13 +940,15 @@ impl MultisigContract {
     ) {
         require_initialized(&env);
         caller.require_auth();
-        assert!(caller == read_owner(&env), "Only owner can set guardians");
+        if caller != read_owner(&env) {
+            panic_with_error!(&env, MultisigError::UnauthorizedOwner);
+        }
 
         let effective = match threshold {
             Some(value) => value,
             None => default_emergency_threshold(guardians.len()),
         };
-        validate_emergency_guardians(&guardians, effective);
+        validate_emergency_guardians(&env, &guardians, effective);
 
         write_emergency_guardians(&env, &guardians);
         write_emergency_threshold(&env, effective);
@@ -898,7 +970,9 @@ impl MultisigContract {
     pub fn propose_operation(env: Env, proposer: Address, kind: OperationKind) -> u128 {
         require_initialized(&env);
         proposer.require_auth();
-        assert!(is_signer(&env, &proposer), "Only signers can propose");
+        if !is_signer(&env, &proposer) {
+            panic_with_error!(&env, MultisigError::UnauthorizedSigner);
+        }
         if let OperationKind::SetThresholdOverride(_, threshold) = &kind {
             validate_threshold_override(&env, threshold);
         }
@@ -941,13 +1015,14 @@ impl MultisigContract {
     pub fn approve_operation(env: Env, signer: Address, operation_id: u128) {
         require_initialized(&env);
         signer.require_auth();
-        assert!(is_signer(&env, &signer), "Only signers can approve");
+        if !is_signer(&env, &signer) {
+            panic_with_error!(&env, MultisigError::UnauthorizedSigner);
+        }
 
         let op = read_operation(&env, operation_id);
-        assert!(
-            op.status == OperationStatus::Pending,
-            "Operation not pending"
-        );
+        if op.status != OperationStatus::Pending {
+            panic_with_error!(&env, MultisigError::OperationNotPending);
+        }
 
         if has_approved(&env, operation_id, &signer) {
             return;
@@ -982,21 +1057,15 @@ impl MultisigContract {
         caller.require_auth();
 
         let mut op = read_operation(&env, operation_id);
-        assert!(
-            op.status == OperationStatus::Pending,
-            "Operation not pending"
-        );
+        if op.status != OperationStatus::Pending {
+            panic_with_error!(&env, MultisigError::OperationNotPending);
+        }
 
-        let owner = env
-            .storage()
-            .persistent()
-            .get::<_, Address>(&StorageKey::Owner)
-            .expect("Owner not set");
+        let owner = read_owner(&env);
 
-        assert!(
-            caller == op.creator || caller == owner,
-            "Only creator or owner can cancel"
-        );
+        if caller != op.creator && caller != owner {
+            panic_with_error!(&env, MultisigError::UnauthorizedOperationCancellation);
+        }
 
         op.status = OperationStatus::Cancelled;
         write_operation(&env, &op);
@@ -1023,20 +1092,17 @@ impl MultisigContract {
     pub fn approve_emergency(env: Env, guardian: Address, operation_id: u128) {
         require_initialized(&env);
         guardian.require_auth();
-        assert!(
-            is_emergency_guardian(&env, &guardian),
-            "Only guardian can approve"
-        );
+        if !is_emergency_guardian(&env, &guardian) {
+            panic_with_error!(&env, MultisigError::UnauthorizedGuardian);
+        }
 
         let op = read_operation(&env, operation_id);
-        assert!(
-            op.status == OperationStatus::Pending,
-            "Operation not pending"
-        );
-        assert!(
-            is_emergency_eligible(&op.kind),
-            "Operation kind not eligible for emergency execution"
-        );
+        if op.status != OperationStatus::Pending {
+            panic_with_error!(&env, MultisigError::OperationNotPending);
+        }
+        if !is_emergency_eligible(&op.kind) {
+            panic_with_error!(&env, MultisigError::EmergencyOperationNotEligible);
+        }
 
         if has_emergency_approved(&env, operation_id, &guardian) {
             return;
@@ -1074,28 +1140,24 @@ impl MultisigContract {
     pub fn emergency_execute(env: Env, guardian: Address, operation_id: u128) {
         require_initialized(&env);
         guardian.require_auth();
-        assert!(
-            is_emergency_guardian(&env, &guardian),
-            "Only guardian can execute"
-        );
+        if !is_emergency_guardian(&env, &guardian) {
+            panic_with_error!(&env, MultisigError::UnauthorizedGuardian);
+        }
 
         let op = read_operation(&env, operation_id);
-        assert!(
-            op.status == OperationStatus::Pending,
-            "Operation not pending"
-        );
+        if op.status != OperationStatus::Pending {
+            panic_with_error!(&env, MultisigError::OperationNotPending);
+        }
 
-        assert!(
-            is_emergency_eligible(&op.kind),
-            "Operation kind not eligible for emergency execution"
-        );
+        if !is_emergency_eligible(&op.kind) {
+            panic_with_error!(&env, MultisigError::EmergencyOperationNotEligible);
+        }
 
         // Require a guardian quorum; zero approvals never executes.
         let threshold = read_emergency_threshold(&env);
-        assert!(
-            guardian_approval_count(&env, operation_id) >= threshold,
-            "Emergency quorum not met"
-        );
+        if guardian_approval_count(&env, operation_id) < threshold {
+            panic_with_error!(&env, MultisigError::EmergencyQuorumNotMet);
+        }
 
         perform_execute(&env, operation_id);
     }
@@ -1213,13 +1275,14 @@ impl MultisigContract {
     ) {
         require_initialized(&env);
         caller.require_auth();
-        assert!(is_signer(&env, &caller), "Only signers can execute");
+        if !is_signer(&env, &caller) {
+            panic_with_error!(&env, MultisigError::UnauthorizedSigner);
+        }
 
         let op = read_operation(&env, operation_id);
-        assert!(
-            op.status == OperationStatus::Pending,
-            "Operation not pending"
-        );
+        if op.status != OperationStatus::Pending {
+            panic_with_error!(&env, MultisigError::OperationNotPending);
+        }
 
         // For ContractUpgrade operations, re-validate the WASM hash against
         // the hash that was approved by signers at proposal time.
@@ -1261,5 +1324,85 @@ impl MultisigContract {
 
         // Execute if threshold is now met.
         execute_if_threshold_met(&env, operation_id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use soroban_sdk::testutils::{Address as _, Ledger as _};
+
+    fn assert_contract_error<T>(
+        result: Result<
+            Result<T, soroban_sdk::ConversionError>,
+            Result<soroban_sdk::Error, soroban_sdk::InvokeError>,
+        >,
+        expected: MultisigError,
+    ) {
+        assert!(matches!(
+            result,
+            Err(Ok(error)) if error == soroban_sdk::Error::from(expected)
+        ));
+    }
+
+    fn setup() -> (Env, Address, MultisigContractClient<'static>, Vec<Address>) {
+        let env = Env::default();
+        env.mock_all_auths();
+        let contract_id = env.register(MultisigContract, ());
+        let client = MultisigContractClient::new(&env, &contract_id);
+        let owner = Address::generate(&env);
+        let signer = Address::generate(&env);
+        let signers = Vec::from_array(&env, [signer]);
+        client.initialize(&owner, &signers, &1, &None);
+        (env, contract_id, client, signers)
+    }
+
+    #[test]
+    fn missing_owner_returns_typed_error() {
+        let (env, contract_id, client, signers) = setup();
+        let signer = signers.get(0).unwrap();
+        let operation_id = client.propose_operation(
+            &signer,
+            &OperationKind::DisputeResolution(Address::generate(&env), 1, 1, 0),
+        );
+        env.as_contract(&contract_id, || {
+            env.storage().persistent().remove(&StorageKey::Owner);
+        });
+
+        assert_contract_error(
+            client.try_cancel_operation(&signer, &operation_id),
+            MultisigError::OwnerNotSet,
+        );
+    }
+
+    #[test]
+    fn operation_id_overflow_returns_typed_error() {
+        let (env, contract_id, client, signers) = setup();
+        env.as_contract(&contract_id, || {
+            env.storage()
+                .persistent()
+                .set(&StorageKey::OperationCounter, &u128::MAX);
+        });
+
+        assert_contract_error(
+            client.try_propose_operation(
+                &signers.get(0).unwrap(),
+                &OperationKind::DisputeResolution(Address::generate(&env), 1, 1, 0),
+            ),
+            MultisigError::OperationIdOverflow,
+        );
+    }
+
+    #[test]
+    fn timestamp_overflow_returns_typed_error() {
+        let (env, _contract_id, client, signers) = setup();
+        env.ledger().with_mut(|ledger| {
+            ledger.timestamp = u64::MAX;
+        });
+
+        assert_contract_error(
+            client.try_propose_update_signers(&signers, &1),
+            MultisigError::TimestampOverflow,
+        );
     }
 }
