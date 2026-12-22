@@ -372,3 +372,79 @@ pub trait RbacContractInterface {
     /// - `"Caller is not pending owner"` — if `caller` does not match the stored pending owner.
     fn accept_ownership(env: Env, caller: Address);
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use soroban_sdk::{contract, contractimpl, IntoVal, TryFromVal, Val};
+
+    #[contract]
+    struct MockRbac;
+
+    #[contractimpl]
+    impl RbacContractInterface for MockRbac {
+        fn initialize(_: Env, _: Address) {}
+        fn has_role(_: Env, _: Address, _: Role) -> bool { false }
+        fn get_roles(env: Env, _: Address) -> Vec<Role> { Vec::new(&env) }
+        fn owner(env: Env) -> Address { Address::generate(&env) }
+        fn grant_role(_: Env, _: Address, _: Address, _: Role) {}
+        fn revoke_role(_: Env, _: Address, _: Address, _: Role) {}
+        fn bulk_grant(_: Env, _: Address, _: Address, _: Vec<Role>) {}
+        fn revoke_all(_: Env, _: Address, _: Address) {}
+        fn require_role(_: Env, _: Address, _: Role) {}
+        fn transfer_ownership(_: Env, _: Address, _: Address) {}
+        fn accept_ownership(_: Env, _: Address) {}
+    }
+
+    #[test]
+    fn role_discriminants_are_stable() {
+        let env = Env::default();
+        for (role, discriminant) in [
+            (Role::Admin, 0u32),
+            (Role::Employer, 1u32),
+            (Role::Employee, 2u32),
+            (Role::Arbiter, 3u32),
+        ] {
+            let encoded: Val = role.into_val(&env);
+            assert_eq!(encoded, discriminant.into_val(&env));
+        }
+    }
+
+    #[test]
+    fn every_role_round_trips_through_val() {
+        let env = Env::default();
+        for role in [Role::Admin, Role::Employer, Role::Employee, Role::Arbiter] {
+            let encoded: Val = role.clone().into_val(&env);
+            let decoded = Role::try_from_val(&env, &encoded).unwrap();
+            assert_eq!(decoded, role);
+        }
+    }
+
+    #[test]
+    fn generated_client_calls_mock_contract() {
+        let env = Env::default();
+        let contract_id = env.register(MockRbac, ());
+        let client = RbacContractClient::new(&env, &contract_id);
+        let address = Address::generate(&env);
+
+        assert!(!client.has_role(&address, &Role::Admin));
+        assert!(client.get_roles(&address).is_empty());
+    }
+
+    #[test]
+    fn generated_client_exposes_mutating_methods() {
+        let env = Env::default();
+        let contract_id = env.register(MockRbac, ());
+        let client = RbacContractClient::new(&env, &contract_id);
+        let address = Address::generate(&env);
+
+        client.initialize(&address);
+        client.grant_role(&address, &address, &Role::Employer);
+        client.bulk_grant(&address, &address, &Vec::from_array(&env, [Role::Employee]));
+        client.revoke_role(&address, &address, &Role::Employee);
+        client.revoke_all(&address, &address);
+        client.require_role(&address, &Role::Admin);
+        client.transfer_ownership(&address, &address);
+        client.accept_ownership(&address);
+    }
+}
