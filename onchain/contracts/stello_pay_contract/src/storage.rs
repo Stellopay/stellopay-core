@@ -520,33 +520,115 @@ pub struct BatchEscrowCreateResult {
 #[derive(Copy, Clone, Debug, Eq, PartialEq, PartialOrd, Ord)]
 #[repr(u32)]
 pub enum PayrollError {
+    /// A dispute has already been raised for this agreement (code 1).
+    ///
+    /// Raised when `raise_dispute` is called on an agreement that already has
+    /// an active or previously raised dispute.
     DisputeAlreadyRaised = 1,
+    /// The agreement is not currently within its post-cancellation grace period (code 2).
+    ///
+    /// Raised when a grace-period-only operation (such as raising a dispute or
+    /// claiming during grace) is attempted before cancellation or after the
+    /// grace window has elapsed.
     NotInGracePeriod = 2,
+    /// The caller is neither the employer nor an employee/contributor of the agreement (code 3).
+    ///
+    /// Raised by party-restricted entrypoints such as `raise_dispute`.
     NotParty = 3,
+    /// The caller is not the configured dispute arbiter (code 4).
+    ///
+    /// Raised when a non-arbiter attempts to invoke `resolve_dispute`.
     NotArbiter = 4,
+    /// The requested dispute payout or refund amounts are invalid (code 5).
+    ///
+    /// Raised when `pay_employee` or `refund_employer` is negative, overflows,
+    /// or exceeds the available escrow balance for the agreement.
     InvalidPayout = 5,
+    /// The agreement currently has an unresolved dispute (code 6).
+    ///
+    /// Raised when an operation that cannot proceed while a dispute is active
+    /// (such as finalizing the grace period or claiming) is attempted.
     ActiveDispute = 6,
+    /// No agreement exists for the supplied `agreement_id` (code 7).
     AgreementNotFound = 7,
+    /// No active dispute exists for the agreement (code 8).
+    ///
+    /// Raised when `resolve_dispute` or `resolve_dispute_multisig` is called
+    /// on an agreement that is not in a disputed state.
     NoDispute = 8,
+    /// The agreement has no employee/contributor assigned (code 9).
+    ///
+    /// Raised when an operation requires a contributor or employee record that
+    /// is missing on the agreement.
     NoEmployee = 9,
+    /// The agreement has not been activated yet (code 10).
+    ///
+    /// Raised when an operation requiring an active agreement is called while
+    /// the agreement is still in its initial created state.
     NotActivated = 10,
+    /// The caller is not authorized to perform this operation (code 11).
+    ///
+    /// Raised when owner-, employer-, or role-restricted entrypoints are called
+    /// by an unauthorized address.
     Unauthorized = 11,
+    /// The supplied employee index is out of bounds for the agreement (code 12).
+    ///
+    /// Raised when claiming or querying an employee index that does not exist
+    /// in the agreement's employee list.
     InvalidEmployeeIndex = 12,
+    /// Supplied input parameters or stored agreement data failed validation (code 13).
     InvalidData = 13,
+    /// A token transfer failed during funding, claiming, or refunding (code 14).
     TransferFailed = 14,
+    /// The agreement's escrow balance is insufficient to cover the requested payout (code 15).
     InsufficientEscrowBalance = 15,
+    /// No elapsed, unclaimed payroll periods are currently available to claim (code 16).
     NoPeriodsToClaim = 16,
+    /// The agreement is not in the activated state required for claiming or lifecycle actions (code 17).
     AgreementNotActivated = 17,
+    /// The agreement's mode does not support the requested operation (code 18).
+    ///
+    /// Raised, for example, when a payroll-only entrypoint is called on an
+    /// escrow agreement or vice versa.
     InvalidAgreementMode = 18,
+    /// The agreement is currently paused and cannot be claimed from (code 19).
     AgreementPaused = 19,
+    /// All scheduled periods for the agreement or employee have already been claimed (code 20).
     AllPeriodsClaimed = 20,
+    /// The per-period payment amount must be strictly positive (code 21).
+    ///
+    /// Raised when creating an agreement or adding an employee with
+    /// `amount_per_period <= 0`.
     ZeroAmountPerPeriod = 21,
+    /// The period duration in seconds must be strictly positive (code 22).
+    ///
+    /// Raised when creating a payroll or escrow agreement with `period_seconds == 0`.
     ZeroPeriodDuration = 22,
+    /// The number of payment periods must be strictly positive (code 23).
+    ///
+    /// Raised when creating an agreement with `num_periods == 0`.
     ZeroNumPeriods = 23,
+    /// The contract is currently halted by an emergency pause (code 24).
+    ///
+    /// Raised when state-mutating entrypoints are called while emergency pause
+    /// is active.
     EmergencyPaused = 24,
+    /// The caller is not a configured emergency guardian (code 25).
+    ///
+    /// Raised when a non-guardian attempts to trigger `emergency_pause`.
     NotGuardian = 25,
+    /// The emergency-pause timelock has not yet elapsed (code 26).
+    ///
+    /// Raised when `emergency_unpause` is called before `timelock_end`.
     TimelockActive = 26,
+    /// The supplied emergency-pause timelock duration is invalid (code 27).
+    ///
+    /// Raised when `emergency_pause` is called with an out-of-range timelock.
     InvalidTimelock = 27,
+    /// The operation exceeds the configured multisig threshold and requires multisig approval (code 28).
+    ///
+    /// Raised when a high-value claim or dispute resolution is invoked directly
+    /// without going through the configured multisig contract.
     MultisigApprovalRequired = 28,
     /// Missing or unconfigured FX rate for a currency pair
     ExchangeRateNotFound = 29,
