@@ -56,6 +56,8 @@ pub enum OracleError {
     /// window (or halting is disabled). A successful `push_price` writes a
     /// fresh timestamp and clears the halt.
     PairHalted = 15,
+    /// The payroll contract address has not been configured.
+    PayrollNotConfigured = 16,
 }
 
 // ============================================================================
@@ -183,18 +185,18 @@ fn require_initialized(env: &Env) -> Result<(), OracleError> {
     Ok(())
 }
 
-fn read_owner(env: &Env) -> Address {
+fn read_owner(env: &Env) -> Result<Address, OracleError> {
     env.storage()
         .instance()
         .get(&DataKey::Owner)
-        .expect("owner not set")
+        .ok_or(OracleError::NotInitialized)
 }
 
-fn read_payroll_contract(env: &Env) -> Address {
+fn read_payroll_contract(env: &Env) -> Result<Address, OracleError> {
     env.storage()
         .instance()
         .get(&DataKey::PayrollContract)
-        .expect("payroll not set")
+        .ok_or(OracleError::PayrollNotConfigured)
 }
 
 fn is_source(env: &Env, addr: &Address) -> bool {
@@ -208,7 +210,7 @@ fn is_source(env: &Env, addr: &Address) -> bool {
 fn require_admin(env: &Env, caller: &Address) -> Result<(), OracleError> {
     require_initialized(env)?;
     caller.require_auth();
-    let owner = read_owner(env);
+    let owner = read_owner(env)?;
     if &owner == caller {
         Ok(())
     } else {
@@ -271,6 +273,7 @@ fn stale_status(age: u64, max_staleness: u64, max_stale_before_halt: u32) -> Ora
 #[cfg(test)]
 mod unit_tests {
     use super::*;
+    use soroban_sdk::testutils::Address as _;
 
     #[test]
     fn test_within_tolerance_rejects_non_positive_inputs() {
@@ -341,6 +344,48 @@ mod unit_tests {
             stale_status(max_staleness + 1, max_staleness, 3),
             OracleError::PriceTooOld
         );
+    }
+
+    #[test]
+    fn push_price_returns_error_when_payroll_is_not_configured() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let contract_id = Address::generate(&env);
+        let source = Address::generate(&env);
+        let base = Address::generate(&env);
+        let quote = Address::generate(&env);
+
+        let result = env.as_contract(&contract_id, || {
+            env.storage().instance().set(&DataKey::Initialized, &true);
+            env.storage()
+                .instance()
+                .set(&DataKey::OracleSource(source.clone()), &true);
+            env.storage().instance().set(
+                &DataKey::PairConfig(base.clone(), quote.clone()),
+                &PairConfig {
+                    min_rate: 1,
+                    max_rate: 2_000_000,
+                    max_staleness_seconds: 300,
+                    enabled: true,
+                    quorum_n: 1,
+                    tolerance_bps: 0,
+                    quorum_window_seconds: 60,
+                    min_submit_interval_secs: 0,
+                    max_stale_before_halt: 0,
+                },
+            );
+
+            PriceOracleContract::push_price(
+                env.clone(),
+                source.clone(),
+                base.clone(),
+                quote.clone(),
+                1_000_000,
+                0,
+            )
+        });
+
+        assert_eq!(result, Err(OracleError::PayrollNotConfigured));
     }
 }
 
@@ -741,8 +786,7 @@ impl PriceOracleContract {
                 },
             };
 
-            for i in 0..pending.submissions.len() {
-                let existing = pending.submissions.get(i).unwrap();
+            for existing in pending.submissions.iter() {
                 if existing.source == source {
                     return Err(OracleError::DuplicateVote);
                 }
@@ -759,8 +803,7 @@ impl PriceOracleContract {
 
             let mut matching_votes = 0u32;
             let mut cluster_max_timestamp = source_timestamp;
-            for i in 0..pending.submissions.len() {
-                let existing = pending.submissions.get(i).unwrap();
+            for existing in pending.submissions.iter() {
                 if is_source(&env, &existing.source)
                     && within_tolerance(rate, existing.rate, cfg.tolerance_bps)
                 {
@@ -800,7 +843,7 @@ impl PriceOracleContract {
         );
 
         // Push FX rate into the payroll contract via its client.
-        let payroll_addr = read_payroll_contract(&env);
+        let payroll_addr = read_payroll_contract(&env)?;
         let payroll_client = PayrollContractClient::new(&env, &payroll_addr);
 
         let oracle_addr = env.current_contract_address();
