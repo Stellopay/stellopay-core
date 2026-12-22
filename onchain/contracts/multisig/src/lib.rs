@@ -188,25 +188,35 @@ enum StorageKey {
     SignerChangeProposal,
 }
 
+/// Emitted when a signer proposes a new multisig operation.
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct OperationProposedEvent {
+    /// Unique identifier assigned to the newly proposed operation.
     pub operation_id: u128,
+    /// Signer address that proposed the operation.
     pub creator: Address,
 }
 
+/// Emitted when a signer approves a pending multisig operation.
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct OperationApprovedEvent {
+    /// Identifier of the pending operation that was approved.
     pub operation_id: u128,
+    /// Signer address whose approval produced this event.
     pub signer: Address,
+    /// Total approvals recorded for the operation so far, including this one.
     pub approvals: u32,
+    /// Effective approval threshold required before the operation may execute.
     pub threshold: u32,
 }
 
+/// Emitted when an approved multisig operation is executed.
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct OperationExecutedEvent {
+    /// Identifier of the operation that was executed.
     pub operation_id: u128,
 }
 
@@ -232,9 +242,11 @@ pub struct EmergencyApprovedEvent {
     pub threshold: u32,
 }
 
+/// Emitted when a pending multisig operation is cancelled.
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct OperationCancelledEvent {
+    /// Identifier of the operation that was cancelled.
     pub operation_id: u128,
 }
 

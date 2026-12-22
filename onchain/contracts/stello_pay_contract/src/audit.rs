@@ -4,10 +4,29 @@ use soroban_sdk::{contracttype, panic_with_error, Address, Env, IntoVal, Symbol,
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum AuditEvent {
+    /// A new payroll, escrow, or milestone agreement was created.
+    ///
+    /// Recorded with the newly assigned `agreement_id`, the employer as `actor`,
+    /// and the optional contributor/recipient as `subject`.
     AgreementCreated,
+    /// An agreement was activated and transitioned into the active state.
+    ///
+    /// Recorded when `activate_agreement` succeeds for `agreement_id`.
     AgreementActivated,
+    /// An agreement was cancelled by the employer.
+    ///
+    /// Recorded when `cancel_agreement` transitions `agreement_id` into the
+    /// cancelled/grace-period state.
     AgreementCancelled,
+    /// A dispute was raised on a cancelled agreement during its grace period.
+    ///
+    /// Recorded when `raise_dispute` is called by the employer or contributor
+    /// for `agreement_id`.
     DisputeRaised,
+    /// An active dispute on an agreement was resolved by the arbiter or multisig.
+    ///
+    /// Recorded when `resolve_dispute` or `resolve_dispute_multisig` finalizes
+    /// the payout split for `agreement_id`.
     DisputeResolved,
     /// A multisig threshold configuration change (`set_multisig_config`).
     ///
