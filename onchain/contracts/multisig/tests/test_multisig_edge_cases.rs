@@ -16,11 +16,8 @@ fn create_env() -> Env {
     env
 }
 
-fn assert_contract_error<T>(
-    result: Result<
-        Result<T, soroban_sdk::ConversionError>,
-        Result<soroban_sdk::Error, soroban_sdk::InvokeError>,
-    >,
+fn assert_contract_error<T, E>(
+    result: Result<Result<T, E>, Result<soroban_sdk::Error, soroban_sdk::InvokeError>>,
     expected: MultisigError,
 ) {
     assert!(matches!(
