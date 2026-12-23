@@ -87,6 +87,20 @@ When checking permissions, the contract evaluates whether any role assigned to a
 | `transfer_ownership(caller, new)`     | Owner only    | Propose new owner (no immediate effect) |
 | `accept_ownership(caller)`            | Pending owner | Accept and finalize the transfer        |
 
+### Contract errors
+
+| Code | Error | Meaning |
+|---:|---|---|
+| 1 | `OnlyAdminCanGrant` | The caller is not an admin authorized to grant roles. |
+| 2 | `OnlyAdminCanRevoke` | The caller is not an admin authorized to revoke roles. |
+| 3 | `CannotRevokeAdminFromOwner` | The owner's Admin role cannot be revoked. |
+| 4 | `CannotRevokeAllRolesFromOwner` | All roles cannot be removed from the owner. |
+| 5 | `CallerDoesNotHoldRole` | The caller does not hold a required role. |
+| 6 | `MissingRequiredRole` | The target does not hold a required role. |
+| 7 | `NoPendingOwner` | No ownership transfer is pending. |
+| 8 | `NotPendingOwner` | The caller is not the pending owner. |
+| 9 | `NotInitialized` | The contract is not initialized or its owner is missing. |
+
 ## Override-safety classification
 
 Every method on `RbacContractInterface` is tagged as either
