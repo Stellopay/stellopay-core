@@ -30,7 +30,9 @@
 //! balance, so callers can tell "served" from "rejected" without reading the
 //! implementation.
 
-use soroban_sdk::{contract, contracterror, contractimpl, contracttype, Address, Env};
+use soroban_sdk::{
+    contract, contracterror, contractimpl, contracttype, panic_with_error, Address, Env,
+};
 
 pub mod events;
 pub use events::{
@@ -52,6 +54,12 @@ pub enum RateLimitError {
     /// no tokens, so the call was rejected. No bucket is debited when this is
     /// returned.
     RateLimitExceeded = 1,
+    /// The contract has not been initialized or its admin is not set.
+    NotInitialized = 2,
+    /// No admin transfer is pending.
+    NoPendingAdmin = 3,
+    /// The caller is not the pending admin.
+    NotPendingAdmin = 4,
 }
 
 #[contracttype]
@@ -405,14 +413,16 @@ impl RateLimiter {
             .storage()
             .persistent()
             .get(&StorageKey::PendingAdmin)
-            .expect("no pending admin");
-        assert!(caller == pending, "caller is not pending admin");
+            .unwrap_or_else(|| panic_with_error!(&env, RateLimitError::NoPendingAdmin));
+        if caller != pending {
+            panic_with_error!(&env, RateLimitError::NotPendingAdmin);
+        }
 
         let previous_admin: Address = env
             .storage()
             .persistent()
             .get(&StorageKey::Admin)
-            .expect("admin not set");
+            .unwrap_or_else(|| panic_with_error!(&env, RateLimitError::NotInitialized));
 
         env.storage().persistent().set(&StorageKey::Admin, &caller);
         env.storage().persistent().remove(&StorageKey::PendingAdmin);
@@ -513,7 +523,11 @@ impl RateLimiter {
     ) -> Result<ConsumptionOutcome, RateLimitError> {
         Self::require_initialized(env);
 
-        let admin: Address = env.storage().persistent().get(&StorageKey::Admin).unwrap();
+        let admin: Address = env
+            .storage()
+            .persistent()
+            .get(&StorageKey::Admin)
+            .unwrap_or_else(|| panic_with_error!(env, RateLimitError::NotInitialized));
         let bypass: bool = env
             .storage()
             .persistent()
@@ -673,7 +687,9 @@ impl RateLimiter {
     }
 
     fn require_initialized(env: &Env) {
-        assert!(Self::is_initialized(env), "not initialized");
+        if !Self::is_initialized(env) {
+            panic_with_error!(env, RateLimitError::NotInitialized);
+        }
     }
 
     fn require_admin_auth(env: &Env) -> Address {
@@ -681,8 +697,59 @@ impl RateLimiter {
             .storage()
             .persistent()
             .get(&StorageKey::Admin)
-            .expect("admin not set");
+            .unwrap_or_else(|| panic_with_error!(env, RateLimitError::NotInitialized));
         admin.require_auth();
         admin
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{RateLimitError, RateLimiter, RateLimiterClient, StorageKey};
+    use soroban_sdk::{testutils::Address as _, Address, Env};
+
+    #[test]
+    fn accept_admin_without_stored_admin_returns_not_initialized() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let id = env.register(RateLimiter, ());
+        let client = RateLimiterClient::new(&env, &id);
+        let admin = Address::generate(&env);
+        let pending = Address::generate(&env);
+        client.initialize(&admin, &1, &1, &false);
+        client.transfer_admin(&pending);
+
+        env.as_contract(&id, || {
+            env.storage().persistent().remove(&StorageKey::Admin);
+        });
+
+        assert_eq!(
+            client.try_accept_admin(&pending),
+            Err(Ok(RateLimitError::NotInitialized))
+        );
+    }
+
+    #[test]
+    fn rate_limit_paths_without_stored_admin_return_not_initialized() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let id = env.register(RateLimiter, ());
+        let client = RateLimiterClient::new(&env, &id);
+        let admin = Address::generate(&env);
+        let user = Address::generate(&env);
+        client.initialize(&admin, &1, &1, &false);
+
+        env.as_contract(&id, || {
+            env.storage().persistent().remove(&StorageKey::Admin);
+        });
+
+        assert_eq!(
+            client.try_check_and_consume(&user),
+            Err(Ok(RateLimitError::NotInitialized))
+        );
+        assert_eq!(
+            client.try_set_global_limit(&true, &1, &1),
+            Err(Ok(RateLimitError::NotInitialized))
+        );
     }
 }

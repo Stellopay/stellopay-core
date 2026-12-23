@@ -243,8 +243,37 @@ fn test_non_pending_admin_cannot_accept_transfer() {
     client.initialize(&admin, &1u32, &1u32, &false);
     client.transfer_admin(&pending);
 
-    assert!(client.try_accept_admin(&attacker).is_err());
+    assert_eq!(
+        client.try_accept_admin(&attacker),
+        Err(Ok(RateLimitError::NotPendingAdmin))
+    );
     assert_eq!(client.get_admin(), Some(admin));
+}
+
+#[test]
+fn test_accept_admin_without_pending_transfer_returns_typed_error() {
+    let env = create_env();
+    let (_id, client) = register_contract(&env);
+    let admin = Address::generate(&env);
+
+    client.initialize(&admin, &1u32, &1u32, &false);
+
+    assert_eq!(
+        client.try_accept_admin(&admin),
+        Err(Ok(RateLimitError::NoPendingAdmin))
+    );
+}
+
+#[test]
+fn test_consumption_before_initialization_returns_typed_error() {
+    let env = create_env();
+    let (_id, client) = register_contract(&env);
+    let user = Address::generate(&env);
+
+    assert_eq!(
+        client.try_check_and_consume(&user),
+        Err(Ok(RateLimitError::NotInitialized))
+    );
 }
 
 #[test]

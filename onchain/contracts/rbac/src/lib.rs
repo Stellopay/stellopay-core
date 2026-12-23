@@ -27,6 +27,8 @@ pub enum Error {
     NoPendingOwner = 7,
     /// Caller is not the pending owner recorded for the in-flight transfer.
     NotPendingOwner = 8,
+    /// The contract has not been initialized or its owner is not set.
+    NotInitialized = 9,
 }
 
 // ---------------------------------------------------------------------------
@@ -58,7 +60,9 @@ fn require_initialized(env: &Env) {
         .persistent()
         .get(&StorageKey::Initialized)
         .unwrap_or(false);
-    assert!(initialized, "Contract not initialized");
+    if !initialized {
+        panic_with_error!(env, Error::NotInitialized);
+    }
 }
 
 /// @dev Reads the role vector for `addr`. Returns an empty vector when
@@ -123,7 +127,7 @@ fn read_owner(env: &Env) -> Address {
     env.storage()
         .persistent()
         .get::<_, Address>(&StorageKey::Owner)
-        .expect("Owner not set")
+        .unwrap_or_else(|| panic_with_error!(env, Error::NotInitialized))
 }
 
 // ---------------------------------------------------------------------------
@@ -483,6 +487,43 @@ impl RbacContract {
         env.events().publish(
             (symbol_short!("RBAC"), symbol_short!("owner")),
             (&old_owner, &caller),
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Error, RbacContract, RbacContractClient, StorageKey};
+    use soroban_sdk::{testutils::Address as _, Address, Env};
+
+    #[test]
+    fn owner_lookup_without_stored_owner_returns_not_initialized() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let id = env.register(RbacContract, ());
+        let client = RbacContractClient::new(&env, &id);
+        let owner = Address::generate(&env);
+        client.initialize(&owner);
+
+        env.as_contract(&id, || {
+            env.storage().persistent().remove(&StorageKey::Owner);
+        });
+
+        assert_eq!(
+            client.try_owner(),
+            Err(Ok(soroban_sdk::Error::from(Error::NotInitialized)))
+        );
+    }
+
+    #[test]
+    fn owner_query_before_initialization_returns_not_initialized() {
+        let env = Env::default();
+        let id = env.register(RbacContract, ());
+        let client = RbacContractClient::new(&env, &id);
+
+        assert_eq!(
+            client.try_owner(),
+            Err(Ok(soroban_sdk::Error::from(Error::NotInitialized)))
         );
     }
 }

@@ -86,8 +86,21 @@ pub struct ConsumptionOutcome {
 pub enum RateLimitError {
     /// A global, per-contract, or per-address bucket held no tokens.
     RateLimitExceeded = 1,
+    /// The contract has not been initialized or its admin is not set.
+    NotInitialized = 2,
+    /// No admin transfer is pending.
+    NoPendingAdmin = 3,
+    /// The caller is not the pending admin.
+    NotPendingAdmin = 4,
 }
 ```
+
+| Code | Error | Meaning |
+|---:|---|---|
+| 1 | `RateLimitExceeded` | An enforced bucket held no tokens. |
+| 2 | `NotInitialized` | The contract is not initialized or its admin is missing. |
+| 3 | `NoPendingAdmin` | No admin transfer is pending for acceptance. |
+| 4 | `NotPendingAdmin` | The caller is not the pending admin. |
 
 `refill_in_seconds` values:
 
