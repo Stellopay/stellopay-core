@@ -75,6 +75,7 @@ The Soroban workspace is defined in [`onchain/Cargo.toml`](onchain/Cargo.toml). 
 | --- | --- |
 | [`rbac-interface`](onchain/contracts/rbac-interface/) | Typed cross-contract RBAC client (no cdylib dependency). |
 | [`milestone-interface`](onchain/contracts/milestone-interface/) | Typed cross-contract milestone query client. |
+| [`payroll-interface`](onchain/contracts/payroll-interface/) | Slim payroll client (`set_exchange_rate`) used by `price_oracle`, so the oracle WASM does not link the payroll contract. |
 | [`template_versioning`](onchain/contracts/template_versioning/) | Contract schema versioning utilities. |
 
 ## Documentation Map
