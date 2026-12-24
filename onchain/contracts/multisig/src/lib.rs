@@ -102,6 +102,9 @@ pub enum MultisigError {
 
     /// The required emergency guardian quorum has not approved the operation.
     EmergencyQuorumNotMet = 26,
+
+    /// The signer-set epoch counter cannot be incremented.
+    SignerEpochOverflow = 27,
 }
 
 #[contract]
@@ -186,6 +189,15 @@ enum StorageKey {
     ThresholdOverride(OperationType),
     SignerChangeDelay,
     SignerChangeProposal,
+    /// Number of signer-set updates executed so far (starts at 0).
+    SignerSetEpoch,
+    /// Signer-set epoch at which an address most recently joined the set.
+    /// Absent for the initial signers (epoch 0).
+    SignerJoinedEpoch(Address),
+    /// Signer-set epoch at which each entry of `Approvals(id)` was cast, in the
+    /// same order. Missing entries (operations approved before this key
+    /// existed) read as epoch 0.
+    ApprovalEpochs(u128),
 }
 
 /// Emitted when a signer proposes a new multisig operation.
@@ -438,7 +450,7 @@ fn validate_operation_kind(env: &Env, kind: &OperationKind) {
 }
 
 fn is_signer(env: &Env, addr: &Address) -> bool {
-    read_signers(env).iter().any(|signer| signer == addr)
+    read_signers(env).iter().any(|signer| signer == *addr)
 }
 
 fn next_operation_id(env: &Env) -> u128 {
@@ -487,17 +499,82 @@ fn write_approvals(env: &Env, operation_id: u128, approvals: &Vec<Address>) {
         .set(&StorageKey::Approvals(operation_id), approvals);
 }
 
-fn has_approved(env: &Env, operation_id: u128, signer: &Address) -> bool {
-    read_approvals(env, operation_id)
-        .iter()
-        .any(|approved| approved == signer)
+fn read_signer_epoch(env: &Env) -> u32 {
+    env.storage()
+        .persistent()
+        .get::<_, u32>(&StorageKey::SignerSetEpoch)
+        .unwrap_or(0)
 }
 
+fn read_joined_epoch(env: &Env, addr: &Address) -> u32 {
+    env.storage()
+        .persistent()
+        .get::<_, u32>(&StorageKey::SignerJoinedEpoch(addr.clone()))
+        .unwrap_or(0)
+}
+
+fn read_approval_epochs(env: &Env, operation_id: u128) -> Vec<u32> {
+    env.storage()
+        .persistent()
+        .get::<_, Vec<u32>>(&StorageKey::ApprovalEpochs(operation_id))
+        .unwrap_or(Vec::new(env))
+}
+
+/// An approval is live when it was cast no earlier than the signer's most
+/// recent (re)joining of the signer set.
+///
+/// A signer that is removed and later re-added gets a new joined epoch, so an
+/// approval it cast before the removal stays stale: a signer update can never
+/// resurrect an approval given under a signer set that no longer exists.
+fn is_live_approval(env: &Env, addr: &Address, cast_at_epoch: u32) -> bool {
+    cast_at_epoch >= read_joined_epoch(env, addr)
+}
+
+/// Whether `signer` holds a live approval for the operation.
+fn has_approved(env: &Env, operation_id: u128, signer: &Address) -> bool {
+    let epochs = read_approval_epochs(env, operation_id);
+    for (i, approved) in read_approvals(env, operation_id).iter().enumerate() {
+        if &approved == signer {
+            let cast_at = epochs.get(i as u32).unwrap_or(0);
+            return is_live_approval(env, signer, cast_at);
+        }
+    }
+    false
+}
+
+/// Records `signer`'s approval at the current signer-set epoch.
+///
+/// Each address appears at most once in `Approvals(id)`; re-approving after a
+/// stale approval refreshes its epoch in place. Returns the number of entries.
+fn record_approval(env: &Env, operation_id: u128, signer: &Address) -> u32 {
+    let mut approvals = read_approvals(env, operation_id);
+    let mut epochs = read_approval_epochs(env, operation_id);
+    while epochs.len() < approvals.len() {
+        epochs.push_back(0);
+    }
+    let epoch = read_signer_epoch(env);
+    match approvals.first_index_of(signer.clone()) {
+        Some(i) => epochs.set(i, epoch),
+        None => {
+            approvals.push_back(signer.clone());
+            epochs.push_back(epoch);
+            write_approvals(env, operation_id, &approvals);
+        }
+    }
+    env.storage()
+        .persistent()
+        .set(&StorageKey::ApprovalEpochs(operation_id), &epochs);
+    approvals.len()
+}
+
+/// Counts live approvals cast by addresses still in the signer set.
 fn approval_count(env: &Env, operation_id: u128) -> u32 {
     let approvals = read_approvals(env, operation_id);
+    let epochs = read_approval_epochs(env, operation_id);
     let mut count = 0;
-    for addr in approvals.iter() {
-        if is_signer(env, &addr) {
+    for (i, addr) in approvals.iter().enumerate() {
+        let cast_at = epochs.get(i as u32).unwrap_or(0);
+        if is_signer(env, &addr) && is_live_approval(env, &addr, cast_at) {
             count += 1;
         }
     }
@@ -533,7 +610,7 @@ fn write_emergency_threshold(env: &Env, threshold: u32) {
 fn is_emergency_guardian(env: &Env, addr: &Address) -> bool {
     read_emergency_guardians(env)
         .iter()
-        .any(|guardian| guardian == addr)
+        .any(|guardian| guardian == *addr)
 }
 
 fn read_emergency_approvals(env: &Env, operation_id: u128) -> Vec<Address> {
@@ -552,7 +629,7 @@ fn write_emergency_approvals(env: &Env, operation_id: u128, approvals: &Vec<Addr
 fn has_emergency_approved(env: &Env, operation_id: u128, guardian: &Address) -> bool {
     read_emergency_approvals(env, operation_id)
         .iter()
-        .any(|approved| approved == guardian)
+        .any(|approved| approved == *guardian)
 }
 
 /// Counts approvals that were cast by addresses still in the guardian set.
@@ -812,6 +889,24 @@ impl MultisigContract {
 
         let signer_count = proposal.new_signers.len();
 
+        // Advance the signer-set epoch and stamp every address that joins (or
+        // re-joins) with it, so approvals cast before a removal stay stale.
+        let old_signers = read_signers(&env);
+        let epoch = match read_signer_epoch(&env).checked_add(1) {
+            Some(epoch) => epoch,
+            None => panic_with_error!(&env, MultisigError::SignerEpochOverflow),
+        };
+        for signer in proposal.new_signers.iter() {
+            if !old_signers.contains(&signer) {
+                env.storage()
+                    .persistent()
+                    .set(&StorageKey::SignerJoinedEpoch(signer), &epoch);
+            }
+        }
+        env.storage()
+            .persistent()
+            .set(&StorageKey::SignerSetEpoch, &epoch);
+
         env.storage()
             .persistent()
             .set(&StorageKey::Signers, &proposal.new_signers);
@@ -1002,9 +1097,7 @@ impl MultisigContract {
         write_operation(&env, &op);
 
         // Auto-approve by proposer.
-        let mut approvals = Vec::new(&env);
-        approvals.push_back(proposer.clone());
-        write_approvals(&env, id, &approvals);
+        record_approval(&env, id, &proposer);
 
         env.events().publish(
             ("operation_proposed", id),
@@ -1040,12 +1133,8 @@ impl MultisigContract {
             return;
         }
 
-        let mut approvals = read_approvals(&env, operation_id);
-        approvals.push_back(signer.clone());
-        let count = approvals.len();
+        let count = record_approval(&env, operation_id, &signer);
         let threshold = read_effective_threshold(&env, &operation_type(&op.kind));
-
-        write_approvals(&env, operation_id, &approvals);
 
         env.events().publish(
             ("operation_approved", operation_id),
@@ -1210,6 +1299,9 @@ impl MultisigContract {
     }
 
     /// @notice Returns current approvals for an operation.
+    /// @dev Lists every address that has approved, once each. An entry from a
+    ///      signer that was removed (or removed and re-added) since approving
+    ///      stays listed but no longer counts toward the threshold.
     /// @param operation_id operation_id parameter
     /// @dev Requires caller authentication
     pub fn get_approvals(env: Env, operation_id: u128) -> Vec<Address> {
@@ -1316,12 +1408,8 @@ impl MultisigContract {
 
         // Record the caller's approval (idempotent: ignored if already given).
         if !has_approved(&env, operation_id, &caller) {
-            let mut approvals = read_approvals(&env, operation_id);
-            approvals.push_back(caller.clone());
-            let count = approvals.len();
+            let count = record_approval(&env, operation_id, &caller);
             let threshold = read_effective_threshold(&env, &operation_type(&op.kind));
-
-            write_approvals(&env, operation_id, &approvals);
 
             env.events().publish(
                 ("operation_approved", operation_id),
@@ -1344,11 +1432,8 @@ mod tests {
     use super::*;
     use soroban_sdk::testutils::{Address as _, Ledger as _};
 
-    fn assert_contract_error<T>(
-        result: Result<
-            Result<T, soroban_sdk::ConversionError>,
-            Result<soroban_sdk::Error, soroban_sdk::InvokeError>,
-        >,
+    fn assert_contract_error<T, E>(
+        result: Result<Result<T, E>, Result<soroban_sdk::Error, soroban_sdk::InvokeError>>,
         expected: MultisigError,
     ) {
         assert!(matches!(
@@ -1363,9 +1448,10 @@ mod tests {
         let contract_id = env.register(MultisigContract, ());
         let client = MultisigContractClient::new(&env, &contract_id);
         let owner = Address::generate(&env);
-        let signer = Address::generate(&env);
-        let signers = Vec::from_array(&env, [signer]);
-        client.initialize(&owner, &signers, &1, &None);
+        // Two signers with threshold 2 so a fresh proposal stays pending
+        // instead of auto-executing on the proposer's approval.
+        let signers = Vec::from_array(&env, [Address::generate(&env), Address::generate(&env)]);
+        client.initialize(&owner, &signers, &2, &None);
         (env, contract_id, client, signers)
     }
 
