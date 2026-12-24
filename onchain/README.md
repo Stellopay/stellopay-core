@@ -132,6 +132,7 @@ All contracts live under `onchain/contracts/`. The workspace member glob `contra
 | `payment_scheduler` | Scheduled and recurring payment processing | [payment-scheduler.md](../docs/payment-scheduler.md) |
 | `payment_splitter` | Payment splitting across multiple recipients | [payment-splitting.md](../docs/payment-splitting.md) |
 | `payroll_escrow` | Token escrow for payroll fund custody | [payroll-escrow.md](../docs/payroll-escrow.md) |
+| `payroll-interface` | Slim payroll client trait for cross-contract use (rlib only) | [price-oracle.md](../docs/price-oracle.md) |
 | `price_oracle` | Price feed oracle for multi-currency conversion | [price-oracle.md](../docs/price-oracle.md) |
 | `rate_limiter` | Rate limiting for contract entrypoints | [rate-limiter.md](../docs/rate-limiter.md) |
 | `rbac` | Role-based access control implementation | [rbac.md](../docs/rbac.md) |

@@ -1,10 +1,10 @@
 #![no_std]
 #![allow(deprecated)] // env.events().publish() — codebase-wide pattern
 
+use payroll_interface::PayrollContractClient;
 use soroban_sdk::{
     contract, contracterror, contractimpl, contracttype, symbol_short, Address, Env, Vec,
 };
-use stello_pay_contract::PayrollContractClient;
 
 const BPS_DENOMINATOR: i128 = 10_000;
 
@@ -350,7 +350,8 @@ mod unit_tests {
     fn push_price_returns_error_when_payroll_is_not_configured() {
         let env = Env::default();
         env.mock_all_auths();
-        let contract_id = Address::generate(&env);
+        // Instance storage only exists for a registered contract.
+        let contract_id = env.register(PriceOracleContract, ());
         let source = Address::generate(&env);
         let base = Address::generate(&env);
         let quote = Address::generate(&env);

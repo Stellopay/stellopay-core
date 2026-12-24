@@ -10,8 +10,12 @@ doctest = false
 
 [dependencies]
 soroban-sdk = { workspace = true, features = ["alloc"] }
-stello_pay_contract = { path = "../stello_pay_contract" }
+# Slim client only: linking the payroll contract crate itself would pull its
+# code and exports into the oracle WASM.
+payroll-interface = { path = "../payroll-interface" }
 
 [dev-dependencies]
 soroban-sdk = { workspace = true, features = ["alloc", "testutils"] }
+# Cross-contract tests register the real payroll contract.
+stello_pay_contract = { path = "../stello_pay_contract" }
 
