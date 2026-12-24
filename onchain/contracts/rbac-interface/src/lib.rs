@@ -384,9 +384,15 @@ mod tests {
     #[contractimpl]
     impl RbacContractInterface for MockRbac {
         fn initialize(_: Env, _: Address) {}
-        fn has_role(_: Env, _: Address, _: Role) -> bool { false }
-        fn get_roles(env: Env, _: Address) -> Vec<Role> { Vec::new(&env) }
-        fn owner(env: Env) -> Address { Address::generate(&env) }
+        fn has_role(_: Env, _: Address, _: Role) -> bool {
+            false
+        }
+        fn get_roles(env: Env, _: Address) -> Vec<Role> {
+            Vec::new(&env)
+        }
+        fn owner(env: Env) -> Address {
+            Address::generate(&env)
+        }
         fn grant_role(_: Env, _: Address, _: Address, _: Role) {}
         fn revoke_role(_: Env, _: Address, _: Address, _: Role) {}
         fn bulk_grant(_: Env, _: Address, _: Address, _: Vec<Role>) {}
